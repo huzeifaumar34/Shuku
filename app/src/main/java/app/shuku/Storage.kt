@@ -46,6 +46,14 @@ object Storage {
                 list += "Cartão SD" to f
             }
         }
+        // USB OTG drives often don't show up above: scan /storage for any other readable volume.
+        File("/storage").listFiles()?.forEach { v ->
+            if (v.isDirectory && v.name != "emulated" && v.name != "self" && v.canRead() &&
+                list.none { r -> r.second.absolutePath == v.absolutePath }
+            ) {
+                list += "USB/SD (${v.name})" to v
+            }
+        }
         return list
     }
 

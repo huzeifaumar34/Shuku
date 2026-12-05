@@ -143,10 +143,10 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun Manager() {
-        val roots = remember { Storage.roots(this) }
+        var refresh by remember { mutableIntStateOf(0) }
+        val roots = remember(refresh) { Storage.roots(this) }
         var dir by remember { mutableStateOf(roots[0].second) }
         var showHidden by remember { mutableStateOf(false) }
-        var refresh by remember { mutableIntStateOf(0) }
         var selected by remember { mutableStateOf(setOf<File>()) }
         var clip by remember { mutableStateOf<Pair<List<File>, Boolean>?>(null) }
         var dlg by remember { mutableStateOf<Dlg>(Dlg.None) }
@@ -208,6 +208,7 @@ class MainActivity : ComponentActivity() {
                 Text("Livre ${humanSize(space.first)} de ${humanSize(space.second)}", style = MaterialTheme.typography.bodySmall)
                 Bar {
                     roots.forEach { r -> TextButton(onClick = { dir = r.second; selected = emptySet() }) { Text(r.first) } }
+                    TextButton(onClick = { refresh++ }) { Text("Atualizar") }
                     TextButton(onClick = { dir.parentFile?.let { dir = it } }, enabled = dir != root) { Text("Subir") }
                     TextButton(onClick = { dlg = Dlg.NewFolder }) { Text("Nova pasta") }
                     TextButton(onClick = { showHidden = !showHidden }) { Text(if (showHidden) "Ocultar ocultos" else "Mostrar ocultos") }
