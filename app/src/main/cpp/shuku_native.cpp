@@ -207,7 +207,7 @@ jint extractEntry(const char* path, uint64_t offset, int method, uint64_t csize,
 extern "C" {
 
 JNIEXPORT jstring JNICALL Java_app_shuku_NativeBridge_version(JNIEnv* env, jobject) {
-    return env->NewStringUTF("0.6.0-native");
+    return env->NewStringUTF("0.7.0-native");
 }
 
 // Returns each record as UTF-8 bytes (avoids NewStringUTF issues with 4-byte/invalid UTF-8 names).

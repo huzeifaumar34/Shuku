@@ -12,7 +12,7 @@ import android.os.StatFs
 import android.provider.Settings
 import java.io.File
 
-data class FItem(val file: File, val isDir: Boolean, val size: Long, val mtime: Long)
+data class FItem(val file: File, val isDir: Boolean, val size: Long, val mtime: Long, val count: Int = 0)
 
 object Storage {
     fun hasAccess(ctx: Context): Boolean =
@@ -68,7 +68,10 @@ object Storage {
     fun listDir(dir: File, showHidden: Boolean): List<FItem> =
         (dir.listFiles() ?: emptyArray()).asSequence()
             .filter { showHidden || !it.name.startsWith(".") }
-            .map { FItem(it, it.isDirectory, if (it.isFile) it.length() else 0L, it.lastModified()) }
+            .map {
+                val dirItem = it.isDirectory
+                FItem(it, dirItem, if (it.isFile) it.length() else 0L, it.lastModified(), if (dirItem) (it.list()?.size ?: 0) else 0)
+            }
             .sortedWith(compareByDescending<FItem> { it.isDir }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.file.name })
             .toList()
 }

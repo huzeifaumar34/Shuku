@@ -123,6 +123,35 @@ object ArchiveOps {
         }
     }
 
+    /** Tests integrity: decodes every entry into /dev/null (CRC is checked natively). Single thread. */
+    fun test(arc: File, entries: List<ZEntry>, onProgress: (Int, Int) -> Unit): ExtractResult {
+        val failed = mutableListOf<String>()
+        var ok = 0
+        val sevenZ = is7z(arc)
+        val h = if (sevenZ) NativeBridge.open7z(arc.absolutePath) else -1L
+        if (sevenZ && h == 0L) return ExtractResult(0, listOf("não foi possível abrir o 7z"))
+        try {
+            val ordered = if (sevenZ) entries.sortedBy { it.offset } else entries
+            ordered.forEachIndexed { i, e ->
+                if (e.isDir) {
+                    ok++
+                } else if (e.encrypted) {
+                    failed += "${e.name}: protegido por palavra-passe"
+                } else {
+                    val r = ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_WRITE_ONLY).use {
+                        if (sevenZ) NativeBridge.extract7zEntry(h, e.offset, it.fd)
+                        else NativeBridge.extractEntry(arc.absolutePath, e.offset, e.method, e.csize, e.usize, e.crc, e.flags, it.fd)
+                    }
+                    if (r == NativeBridge.OK) ok++ else failed += "${e.name}: ${errText(r)}"
+                }
+                onProgress(i + 1, ordered.size)
+            }
+        } finally {
+            if (sevenZ) NativeBridge.close7z(h)
+        }
+        return ExtractResult(ok, failed)
+    }
+
     /** Extracts into [destDir] with a small thread pool; inflate, CRC and I/O happen in C++. */
     fun extract(zip: File, destDir: File, entries: List<ZEntry>, onProgress: (Int, Int) -> Unit): ExtractResult {
         if (is7z(zip)) return extract7z(zip, destDir, entries, onProgress)

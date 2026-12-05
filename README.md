@@ -6,6 +6,7 @@ Gestor de arquivos comprimidos para Android: leve, rápido e com extras. Kotlin 
 - v0.2: abrir ZIP, listar e extrair tudo (streaming, multithread, verificação CRC32, proteção zip-slip).
 - ZIP64 e extração seletiva (toque nos itens dentro do arquivo) incluídos.
 - 7z (LZMA, LZMA2, PPMd, BCJ) via LZMA SDK, e ícone do app.
+- v0.7: interface estilo ZArchiver (barra com pesquisa, vistas Detalhado/Compacto/Grade, ordenação, folha inferior para arquivos, menu de seleção, Testar arquivos).
 - Em falta: palavra-passe (ZIP e 7z), TAR/GZ/XZ/ZST.
 
 ## Roadmap
