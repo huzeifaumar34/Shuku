@@ -131,8 +131,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun extractTo(zip: File, dest: File, onProgress: (Int, Int) -> Unit): String {
-        val entries = ArchiveOps.list(zip) ?: return "ZIP inválido ou não suportado (ZIP64 em breve)"
+    private fun extractTo(zip: File, dest: File, only: Set<String>? = null, onProgress: (Int, Int) -> Unit): String {
+        val all = ArchiveOps.list(zip) ?: return "ZIP inválido ou não suportado"
+        // A selected folder ("name/") brings all of its contents.
+        val entries = if (only == null) all
+        else all.filter { e -> only.any { s -> e.name == s || (s.endsWith("/") && e.name.startsWith(s)) } }
         val r = ArchiveOps.extract(zip, dest, entries, onProgress)
         return if (r.failed.isEmpty()) "Extraído: ${r.extracted} itens"
         else "Extraído: ${r.extracted}, falhas: ${r.failed.size}\n" + r.failed.take(5).joinToString("\n")
@@ -169,6 +172,7 @@ class MainActivity : ComponentActivity() {
         var busy by remember { mutableStateOf<String?>(null) }
         var prog by remember { mutableStateOf<Pair<Int, Int>?>(null) }
         var job by remember { mutableStateOf<Job?>(null) }
+        var archiveSel by remember(archive) { mutableStateOf(setOf<String>()) }
         var status by remember { mutableStateOf("") }
         val fmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
 
@@ -227,6 +231,11 @@ class MainActivity : ComponentActivity() {
                             extractTo(zip, FileOps.uniqueTarget(parent, zip.nameWithoutExtension)) { d, t -> prog = d to t }
                         }
                     }, enabled = busy == null) { Text("Extrair para pasta") }
+                    if (archiveSel.isNotEmpty()) Button(onClick = {
+                        val zip = arc.first
+                        val sel = archiveSel
+                        runBg("A extrair…") { extractTo(zip, zip.parentFile ?: dir, sel) { d, t -> prog = d to t } }
+                    }, enabled = busy == null) { Text("Extrair ${archiveSel.size} sel.") }
                     TextButton(onClick = { archive = null }) { Text("Fechar") }
                 }
             } else {
@@ -291,7 +300,14 @@ class MainActivity : ComponentActivity() {
             if (arc != null) {
                 LazyColumn(Modifier.weight(1f)) {
                     items(arc.second) { e ->
-                        Column(Modifier.padding(vertical = 6.dp)) {
+                        val on = e.name in archiveSel
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                                .clickable { archiveSel = if (on) archiveSel - e.name else archiveSel + e.name }
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                        ) {
                             Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 if (e.isDir) "pasta" else "${humanSize(e.usize)} (comprimido: ${humanSize(e.csize)})" + if (e.encrypted) " · protegido" else "",

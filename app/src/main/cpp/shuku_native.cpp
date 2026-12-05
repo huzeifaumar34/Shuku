@@ -2,6 +2,7 @@
 //  - listZip: reads only the ZIP central directory (no full-file reads).
 //  - extractEntry: streaming extraction (stored/deflate) with CRC32 check, thread-safe (pread).
 // Next steps: libarchive/zstd/xz for 7z, TAR*, ZIP64, compression.
+#define _FILE_OFFSET_BITS 64  // 64-bit off_t/pread/lseek also on 32-bit ABIs (files > 2 GB)
 #include <jni.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -36,6 +37,10 @@ inline uint16_t u16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1
 inline uint32_t u32(const uint8_t* p) {
     return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+inline uint64_t u64(const uint8_t* p) {
+    return static_cast<uint64_t>(u32(p)) | (static_cast<uint64_t>(u32(p + 4)) << 32);
 }
 
 bool preadFull(int fd, void* buf, size_t len, uint64_t off) {
@@ -78,30 +83,57 @@ bool listZip(const char* path, std::vector<std::string>& out) {
     if (eocd < 0) return false;
 
     const uint8_t* e = &buf[static_cast<size_t>(eocd)];
-    const uint32_t count = u16(e + 10);
-    const uint32_t cdSize = u32(e + 12);
-    const uint32_t cdOffset = u32(e + 16);
-    // ZIP64 (0xFFFFFFFF markers) is not supported yet.
-    if (cdOffset == 0xFFFFFFFFu || cdSize == 0xFFFFFFFFu || count == 0xFFFFu) return false;
-    if (static_cast<uint64_t>(cdOffset) + cdSize > static_cast<uint64_t>(size)) return false;
+    uint64_t count = u16(e + 10);
+    uint64_t cdSize = u32(e + 12);
+    uint64_t cdOffset = u32(e + 16);
+    if (cdOffset == 0xFFFFFFFFu || cdSize == 0xFFFFFFFFu || count == 0xFFFFu) {
+        // ZIP64: the locator sits right before the EOCD and points to the ZIP64 EOCD record.
+        if (eocd < 20 || u32(e - 20) != 0x07064b50) return false;
+        uint8_t z[56];
+        if (!preadFull(file.fd, z, sizeof z, u64(e - 20 + 8)) || u32(z) != 0x06064b50) return false;
+        count = u64(z + 32);
+        cdSize = u64(z + 40);
+        cdOffset = u64(z + 48);
+    }
+    if (cdOffset > static_cast<uint64_t>(size) || cdSize > static_cast<uint64_t>(size) - cdOffset) return false;
+    if (count > cdSize / 46 + 1) return false;  // sanity check
 
     std::vector<uint8_t> cd(cdSize);
     if (!preadFull(file.fd, cd.data(), cd.size(), cdOffset)) return false;
 
     size_t pos = 0;
     out.reserve(count);
-    for (uint32_t i = 0; i < count; ++i) {
+    for (uint64_t i = 0; i < count; ++i) {
         if (pos + 46 > cd.size() || u32(&cd[pos]) != 0x02014b50) return false;
         const uint16_t flags = u16(&cd[pos + 8]);
         const uint16_t method = u16(&cd[pos + 10]);
         const uint32_t crc = u32(&cd[pos + 16]);
-        const uint32_t csize = u32(&cd[pos + 20]);
-        const uint32_t usize = u32(&cd[pos + 24]);
+        uint64_t csize = u32(&cd[pos + 20]);
+        uint64_t usize = u32(&cd[pos + 24]);
         const uint16_t nlen = u16(&cd[pos + 28]);
         const uint16_t xlen = u16(&cd[pos + 30]);
         const uint16_t clen = u16(&cd[pos + 32]);
-        const uint32_t lho = u32(&cd[pos + 42]);
-        if (pos + 46 + nlen > cd.size()) return false;
+        uint64_t lho = u32(&cd[pos + 42]);
+        if (pos + 46u + nlen + xlen > cd.size()) return false;
+        if (usize == 0xFFFFFFFFu || csize == 0xFFFFFFFFu || lho == 0xFFFFFFFFu) {
+            // ZIP64 extended info (id 0x0001): 64-bit values only for fields stored as 0xFFFFFFFF, in this order.
+            size_t xp = pos + 46u + nlen;
+            const size_t xend = xp + xlen;
+            while (xp + 4 <= xend) {
+                const uint16_t id = u16(&cd[xp]);
+                const uint16_t sz = u16(&cd[xp + 2]);
+                const size_t fend = xp + 4u + sz;
+                if (fend > xend) break;
+                if (id == 0x0001) {
+                    size_t fp = xp + 4;
+                    if (usize == 0xFFFFFFFFu && fp + 8 <= fend) { usize = u64(&cd[fp]); fp += 8; }
+                    if (csize == 0xFFFFFFFFu && fp + 8 <= fend) { csize = u64(&cd[fp]); fp += 8; }
+                    if (lho == 0xFFFFFFFFu && fp + 8 <= fend) { lho = u64(&cd[fp]); }
+                    break;
+                }
+                xp = fend;
+            }
+        }
         std::string rec = std::to_string(usize) + "|" + std::to_string(csize) + "|" + std::to_string(lho) + "|" +
                           std::to_string(method) + "|" + std::to_string(crc) + "|" + std::to_string(flags) + "|";
         rec.append(reinterpret_cast<const char*>(&cd[pos + 46]), nlen);
