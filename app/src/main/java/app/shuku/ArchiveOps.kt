@@ -13,12 +13,67 @@ import java.util.concurrent.atomic.AtomicInteger
 data class ExtractResult(val extracted: Int, val failed: List<String>)
 
 object ArchiveOps {
-    val archiveExts = setOf("zip", "jar", "cbz")
+    val archiveExts = setOf("zip", "jar", "cbz", "7z")
 
     fun isArchive(f: File) = f.extension.lowercase() in archiveExts
 
-    fun list(zip: File): List<ZEntry>? =
-        NativeBridge.listZip(zip.absolutePath)?.mapNotNull { ZEntry.parse(it) }
+    private fun is7z(f: File) = f.extension.equals("7z", ignoreCase = true)
+
+    fun list(f: File): List<ZEntry>? {
+        if (is7z(f)) {
+            val h = NativeBridge.open7z(f.absolutePath)
+            if (h == 0L) return null
+            return try { NativeBridge.list7z(h)?.mapNotNull { ZEntry.parse(it) } } finally { NativeBridge.close7z(h) }
+        }
+        return NativeBridge.listZip(f.absolutePath)?.mapNotNull { ZEntry.parse(it) }
+    }
+
+    private fun errText(r: Int) = when (r) {
+        NativeBridge.ERR_CRC -> "dados corrompidos (CRC)"
+        NativeBridge.ERR_MEM -> "bloco sólido demasiado grande para a memória"
+        NativeBridge.ERR_UNSUPPORTED -> "método ou palavra-passe não suportados"
+        else -> "erro $r"
+    }
+
+    /** 7z is extracted sequentially (a solid block is decoded once and reused for the files inside it). */
+    private fun extract7z(arc: File, destDir: File, entries: List<ZEntry>, onProgress: (Int, Int) -> Unit): ExtractResult {
+        destDir.mkdirs()
+        val destCanon = destDir.canonicalPath
+        val h = NativeBridge.open7z(arc.absolutePath)
+        if (h == 0L) return ExtractResult(0, listOf("não foi possível abrir o 7z"))
+        val failed = mutableListOf<String>()
+        var ok = 0
+        val ordered = entries.sortedBy { it.offset }
+        try {
+            ordered.forEachIndexed { i, e ->
+                try {
+                    val target = File(destDir, e.name.replace('\\', '/'))
+                    if (!target.canonicalPath.startsWith(destCanon + File.separator)) {
+                        failed += "${e.name}: caminho inseguro"
+                    } else if (e.isDir) {
+                        target.mkdirs()
+                        ok++
+                    } else {
+                        target.parentFile?.mkdirs()
+                        val mode = ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or
+                            ParcelFileDescriptor.MODE_TRUNCATE
+                        val r = ParcelFileDescriptor.open(target, mode).use { NativeBridge.extract7zEntry(h, e.offset, it.fd) }
+                        if (r == NativeBridge.OK) ok++
+                        else {
+                            target.delete()
+                            failed += "${e.name}: ${errText(r)}"
+                        }
+                    }
+                } catch (t: Throwable) {
+                    failed += "${e.name}: ${t.javaClass.simpleName}"
+                }
+                onProgress(i + 1, ordered.size)
+            }
+        } finally {
+            NativeBridge.close7z(h)
+        }
+        return ExtractResult(ok, failed)
+    }
 
     // Already-compressed formats are stored (level 0) instead of wasting CPU on deflate.
     private val storedExts = setOf(
@@ -70,6 +125,7 @@ object ArchiveOps {
 
     /** Extracts into [destDir] with a small thread pool; inflate, CRC and I/O happen in C++. */
     fun extract(zip: File, destDir: File, entries: List<ZEntry>, onProgress: (Int, Int) -> Unit): ExtractResult {
+        if (is7z(zip)) return extract7z(zip, destDir, entries, onProgress)
         destDir.mkdirs()
         val destCanon = destDir.canonicalPath
         val failed = java.util.Collections.synchronizedList(mutableListOf<String>())

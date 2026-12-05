@@ -8,6 +8,13 @@ object NativeBridge {
     const val OK = 0
     const val ERR_UNSUPPORTED = -3
     const val ERR_CRC = -7
+    const val ERR_MEM = -8
+
+    /** 7z session (sequential, single thread): open -> list / extract in index order -> close. 0 = failure. */
+    external fun open7z(path: String): Long
+    external fun list7z(handle: Long): Array<ByteArray>?
+    external fun extract7zEntry(handle: Long, index: Long, outFd: Int): Int
+    external fun close7z(handle: Long)
 
     /** Version of the native engine. */
     external fun version(): String

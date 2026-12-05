@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shuku: a folder with a zipper (the teeth and the pull tab are cut out of the folder). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M28,36 h16 l6,6 h26 a4,4 0 0 1 4,4 v26 a4,4 0 0 1 -4,4 H32 a4,4 0 0 1 -4,-4 Z
+M50,44 h4 v4 h-4 Z
+M54,48 h4 v4 h-4 Z
+M50,52 h4 v4 h-4 Z
+M54,56 h4 v4 h-4 Z
+M50,60 h4 v4 h-4 Z
+M51,66 h6 v6 h-6 Z" />
+</vector>

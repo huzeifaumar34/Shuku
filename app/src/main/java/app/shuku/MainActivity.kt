@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun extractTo(zip: File, dest: File, only: Set<String>? = null, onProgress: (Int, Int) -> Unit): String {
-        val all = ArchiveOps.list(zip) ?: return "ZIP inválido ou não suportado"
+        val all = ArchiveOps.list(zip) ?: return "Arquivo inválido ou não suportado"
         // A selected folder ("name/") brings all of its contents.
         val entries = if (only == null) all
         else all.filter { e -> only.any { s -> e.name == s || (s.endsWith("/") && e.name.startsWith(s)) } }
@@ -310,7 +310,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                if (e.isDir) "pasta" else "${humanSize(e.usize)} (comprimido: ${humanSize(e.csize)})" + if (e.encrypted) " · protegido" else "",
+                                if (e.isDir) "pasta" else (if (e.method == 100) humanSize(e.usize) else "${humanSize(e.usize)} (comprimido: ${humanSize(e.csize)})") + (if (e.encrypted) " · protegido" else ""),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -462,7 +462,7 @@ class MainActivity : ComponentActivity() {
                             dlg = Dlg.None
                             runBg("A ler…") {
                                 val e = ArchiveOps.list(d.file)
-                                if (e == null) "ZIP inválido ou não suportado (ZIP64 em breve)" else { archive = d.file to e; "" }
+                                if (e == null) "Arquivo inválido ou não suportado" else { archive = d.file to e; "" }
                             }
                         }) { Text("Ver conteúdo") }
                         TextButton(onClick = {
