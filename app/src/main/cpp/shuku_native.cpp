@@ -1,18 +1,35 @@
-// Shuku native engine. Step 1: ZIP central directory listing (no full-file reads).
-// Next steps: libarchive/zstd/xz for 7z, TAR*, extraction and compression.
+// Shuku native engine.
+//  - listZip: reads only the ZIP central directory (no full-file reads).
+//  - extractEntry: streaming extraction (stored/deflate) with CRC32 check, thread-safe (pread).
+// Next steps: libarchive/zstd/xz for 7z, TAR*, ZIP64, compression.
 #include <jni.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <zlib.h>
+
+#include <cerrno>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
 namespace {
 
-struct File {
-    FILE* f;
-    explicit File(const char* p) : f(std::fopen(p, "rb")) {}
-    ~File() { if (f) std::fclose(f); }
+enum Err : jint {
+    OK = 0,
+    ERR_OPEN = -1,
+    ERR_HEADER = -2,
+    ERR_UNSUPPORTED = -3,
+    ERR_READ = -4,
+    ERR_INFLATE = -5,
+    ERR_WRITE = -6,
+    ERR_CRC = -7,
+};
+
+struct Fd {
+    int fd;
+    explicit Fd(const char* p) : fd(::open(p, O_RDONLY | O_CLOEXEC)) {}
+    ~Fd() { if (fd >= 0) ::close(fd); }
 };
 
 inline uint16_t u16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
@@ -21,22 +38,41 @@ inline uint32_t u32(const uint8_t* p) {
            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
-// Reads the central directory and returns "name|usize|csize" per entry.
+bool preadFull(int fd, void* buf, size_t len, uint64_t off) {
+    auto* p = static_cast<uint8_t*>(buf);
+    while (len > 0) {
+        ssize_t n = ::pread(fd, p, len, static_cast<off_t>(off));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        p += n; off += static_cast<uint64_t>(n); len -= static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool writeFull(int fd, const uint8_t* p, size_t len) {
+    while (len > 0) {
+        ssize_t n = ::write(fd, p, len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        p += n; len -= static_cast<size_t>(n);
+    }
+    return true;
+}
+
+// Record per entry: "usize|csize|localOffset|method|crc32|flags|name" (name last, so '|' in it is harmless).
 bool listZip(const char* path, std::vector<std::string>& out) {
-    File file(path);
-    if (!file.f) return false;
-    if (std::fseek(file.f, 0, SEEK_END) != 0) return false;
-    const long size = std::ftell(file.f);
+    Fd file(path);
+    if (file.fd < 0) return false;
+    const off_t size = ::lseek(file.fd, 0, SEEK_END);
     if (size < 22) return false;
 
     // End of central directory: search the last 64KB + 22 bytes.
-    const long tail = size < 65557 ? size : 65557;
+    const off_t tail = size < 65557 ? size : 65557;
     std::vector<uint8_t> buf(static_cast<size_t>(tail));
-    std::fseek(file.f, size - tail, SEEK_SET);
-    if (std::fread(buf.data(), 1, buf.size(), file.f) != buf.size()) return false;
+    if (!preadFull(file.fd, buf.data(), buf.size(), static_cast<uint64_t>(size - tail))) return false;
 
     long eocd = -1;
-    for (long i = tail - 22; i >= 0; --i) {
+    for (long i = static_cast<long>(tail) - 22; i >= 0; --i) {
         if (u32(&buf[static_cast<size_t>(i)]) == 0x06054b50) { eocd = i; break; }
     }
     if (eocd < 0) return false;
@@ -47,28 +83,91 @@ bool listZip(const char* path, std::vector<std::string>& out) {
     const uint32_t cdOffset = u32(e + 16);
     // ZIP64 (0xFFFFFFFF markers) is not supported yet.
     if (cdOffset == 0xFFFFFFFFu || cdSize == 0xFFFFFFFFu || count == 0xFFFFu) return false;
-    if (static_cast<long>(cdOffset) + static_cast<long>(cdSize) > size) return false;
+    if (static_cast<uint64_t>(cdOffset) + cdSize > static_cast<uint64_t>(size)) return false;
 
     std::vector<uint8_t> cd(cdSize);
-    std::fseek(file.f, static_cast<long>(cdOffset), SEEK_SET);
-    if (std::fread(cd.data(), 1, cd.size(), file.f) != cd.size()) return false;
+    if (!preadFull(file.fd, cd.data(), cd.size(), cdOffset)) return false;
 
     size_t pos = 0;
     out.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
         if (pos + 46 > cd.size() || u32(&cd[pos]) != 0x02014b50) return false;
+        const uint16_t flags = u16(&cd[pos + 8]);
+        const uint16_t method = u16(&cd[pos + 10]);
+        const uint32_t crc = u32(&cd[pos + 16]);
         const uint32_t csize = u32(&cd[pos + 20]);
         const uint32_t usize = u32(&cd[pos + 24]);
         const uint16_t nlen = u16(&cd[pos + 28]);
         const uint16_t xlen = u16(&cd[pos + 30]);
         const uint16_t clen = u16(&cd[pos + 32]);
+        const uint32_t lho = u32(&cd[pos + 42]);
         if (pos + 46 + nlen > cd.size()) return false;
-        std::string name(reinterpret_cast<const char*>(&cd[pos + 46]), nlen);
-        for (char& c : name) if (c == '|') c = '?';
-        out.push_back(name + "|" + std::to_string(usize) + "|" + std::to_string(csize));
+        std::string rec = std::to_string(usize) + "|" + std::to_string(csize) + "|" + std::to_string(lho) + "|" +
+                          std::to_string(method) + "|" + std::to_string(crc) + "|" + std::to_string(flags) + "|";
+        rec.append(reinterpret_cast<const char*>(&cd[pos + 46]), nlen);
+        out.push_back(std::move(rec));
         pos += 46u + nlen + xlen + clen;
     }
     return true;
+}
+
+jint extractEntry(const char* path, uint64_t offset, int method, uint64_t csize, uint64_t usize,
+                  uint32_t expectedCrc, int flags, int outFd) {
+    if (flags & 0x1) return ERR_UNSUPPORTED;           // encrypted (coming with AES support)
+    if (method != 0 && method != 8) return ERR_UNSUPPORTED;
+
+    Fd file(path);
+    if (file.fd < 0) return ERR_OPEN;
+
+    uint8_t lh[30];
+    if (!preadFull(file.fd, lh, sizeof lh, offset) || u32(lh) != 0x04034b50) return ERR_HEADER;
+    uint64_t pos = offset + 30u + u16(lh + 26) + u16(lh + 28);
+
+    constexpr size_t kIn = 64 * 1024, kOut = 128 * 1024;
+    std::vector<uint8_t> in(kIn), out(kOut);
+    uLong crc = crc32(0L, Z_NULL, 0);
+    uint64_t written = 0;
+
+    if (method == 0) {
+        uint64_t left = csize;
+        while (left > 0) {
+            const size_t n = left < kOut ? static_cast<size_t>(left) : kOut;
+            if (!preadFull(file.fd, out.data(), n, pos)) return ERR_READ;
+            crc = crc32(crc, out.data(), static_cast<uInt>(n));
+            if (!writeFull(outFd, out.data(), n)) return ERR_WRITE;
+            pos += n; left -= n; written += n;
+        }
+    } else {
+        z_stream zs;
+        std::memset(&zs, 0, sizeof zs);
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return ERR_INFLATE;
+        uint64_t left = csize;
+        int ret = Z_OK;
+        while (ret != Z_STREAM_END) {
+            if (zs.avail_in == 0) {
+                if (left == 0) { inflateEnd(&zs); return ERR_INFLATE; }
+                const size_t n = left < kIn ? static_cast<size_t>(left) : kIn;
+                if (!preadFull(file.fd, in.data(), n, pos)) { inflateEnd(&zs); return ERR_READ; }
+                pos += n; left -= n;
+                zs.next_in = in.data();
+                zs.avail_in = static_cast<uInt>(n);
+            }
+            zs.next_out = out.data();
+            zs.avail_out = static_cast<uInt>(kOut);
+            ret = inflate(&zs, Z_NO_FLUSH);
+            if (ret != Z_OK && ret != Z_STREAM_END) { inflateEnd(&zs); return ERR_INFLATE; }
+            const size_t produced = kOut - zs.avail_out;
+            if (produced) {
+                crc = crc32(crc, out.data(), static_cast<uInt>(produced));
+                if (!writeFull(outFd, out.data(), produced)) { inflateEnd(&zs); return ERR_WRITE; }
+                written += produced;
+            }
+        }
+        inflateEnd(&zs);
+    }
+    if (written != usize) return ERR_INFLATE;
+    if (static_cast<uint32_t>(crc) != expectedCrc) return ERR_CRC;
+    return OK;
 }
 
 }  // namespace
@@ -76,9 +175,10 @@ bool listZip(const char* path, std::vector<std::string>& out) {
 extern "C" {
 
 JNIEXPORT jstring JNICALL Java_app_shuku_NativeBridge_version(JNIEnv* env, jobject) {
-    return env->NewStringUTF("0.1.0-native");
+    return env->NewStringUTF("0.2.0-native");
 }
 
+// Returns each record as UTF-8 bytes (avoids NewStringUTF issues with 4-byte/invalid UTF-8 names).
 JNIEXPORT jobjectArray JNICALL Java_app_shuku_NativeBridge_listZip(JNIEnv* env, jobject, jstring jpath) {
     const char* path = env->GetStringUTFChars(jpath, nullptr);
     std::vector<std::string> entries;
@@ -86,14 +186,26 @@ JNIEXPORT jobjectArray JNICALL Java_app_shuku_NativeBridge_listZip(JNIEnv* env, 
     env->ReleaseStringUTFChars(jpath, path);
     if (!ok) return nullptr;
 
-    jclass strCls = env->FindClass("java/lang/String");
-    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(entries.size()), strCls, nullptr);
+    jclass bytesCls = env->FindClass("[B");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(entries.size()), bytesCls, nullptr);
     for (size_t i = 0; i < entries.size(); ++i) {
-        jstring s = env->NewStringUTF(entries[i].c_str());
-        env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
-        env->DeleteLocalRef(s);
+        jbyteArray b = env->NewByteArray(static_cast<jsize>(entries[i].size()));
+        env->SetByteArrayRegion(b, 0, static_cast<jsize>(entries[i].size()),
+                                reinterpret_cast<const jbyte*>(entries[i].data()));
+        env->SetObjectArrayElement(arr, static_cast<jsize>(i), b);
+        env->DeleteLocalRef(b);
     }
     return arr;
+}
+
+JNIEXPORT jint JNICALL Java_app_shuku_NativeBridge_extractEntry(
+    JNIEnv* env, jobject, jstring jpath, jlong offset, jint method, jlong csize, jlong usize, jlong crc,
+    jint flags, jint outFd) {
+    const char* path = env->GetStringUTFChars(jpath, nullptr);
+    const jint r = extractEntry(path, static_cast<uint64_t>(offset), method, static_cast<uint64_t>(csize),
+                                static_cast<uint64_t>(usize), static_cast<uint32_t>(crc), flags, outFd);
+    env->ReleaseStringUTFChars(jpath, path);
+    return r;
 }
 
 }  // extern "C"

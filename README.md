@@ -3,13 +3,13 @@
 Gestor de arquivos comprimidos para Android: leve, rápido e com extras. Kotlin + Compose na interface, C++ (NDK) no motor.
 
 ## Estado
-- v0.1: abrir um ZIP e listar o conteúdo (lê só o diretório central, sem carregar o ficheiro todo).
+- v0.2: abrir ZIP, listar e extrair tudo (streaming, multithread, verificação CRC32, proteção zip-slip).
+- Em falta: ZIP64, ficheiros com palavra-passe, extração seletiva.
 
 ## Roadmap
-1. Extração de ZIP em streaming (zlib) com multithread.
-2. libarchive + zstd + xz: 7z, TAR, GZ, XZ, BZ2, ZST.
-3. Criar arquivos, palavra-passe AES-256, ZIP64.
-4. Extras: reparação de ZIP, comparação, duplicados, cofre cifrado, fila em segundo plano.
+1. libarchive + zstd + xz: 7z, TAR, GZ, XZ, BZ2, ZST.
+2. Criar arquivos, palavra-passe AES-256, ZIP64.
+3. Extras: reparação de ZIP, comparação, duplicados, cofre cifrado, fila em segundo plano.
 
 ## Build
 GitHub Actions gera o APK em cada push (artefacto `shuku-apk`).
