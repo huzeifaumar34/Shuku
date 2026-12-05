@@ -8,6 +8,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -30,8 +37,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,6 +62,7 @@ import kotlin.concurrent.thread
 sealed interface Dlg {
     object None : Dlg
     object NewFolder : Dlg
+    object ThemeDlg : Dlg
     data class Rename(val file: File) : Dlg
     data class Delete(val files: List<File>) : Dlg
     data class ZipMenu(val file: File) : Dlg
@@ -64,13 +70,19 @@ sealed interface Dlg {
 
 class MainActivity : ComponentActivity() {
     private var granted by mutableStateOf(false)
+    private var themeCfg by mutableStateOf(ThemeConfig())
+
+    private fun setTheme(c: ThemeConfig) {
+        themeCfg = c
+        ThemeStore.save(this, c)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         granted = Storage.hasAccess(this)
+        themeCfg = ThemeStore.load(this)
         setContent {
-            val scheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            MaterialTheme(colorScheme = scheme) {
+            MaterialTheme(colorScheme = ThemeStore.scheme(themeCfg, isSystemInDarkTheme())) {
                 Surface(Modifier.fillMaxSize()) {
                     if (granted) Manager() else PermissionScreen()
                 }
@@ -209,6 +221,7 @@ class MainActivity : ComponentActivity() {
                 Bar {
                     roots.forEach { r -> TextButton(onClick = { dir = r.second; selected = emptySet() }) { Text(r.first) } }
                     TextButton(onClick = { refresh++ }) { Text("Atualizar") }
+                    TextButton(onClick = { dlg = Dlg.ThemeDlg }) { Text("Tema") }
                     TextButton(onClick = { dir.parentFile?.let { dir = it } }, enabled = dir != root) { Text("Subir") }
                     TextButton(onClick = { dlg = Dlg.NewFolder }) { Text("Nova pasta") }
                     TextButton(onClick = { showHidden = !showHidden }) { Text(if (showHidden) "Ocultar ocultos" else "Mostrar ocultos") }
@@ -304,6 +317,49 @@ class MainActivity : ComponentActivity() {
         // ---- Dialogs ----
         when (val d = dlg) {
             Dlg.None -> {}
+            Dlg.ThemeDlg -> AlertDialog(
+                onDismissRequest = { dlg = Dlg.None },
+                title = { Text("Tema") },
+                text = {
+                    Column {
+                        Text("Modo", style = MaterialTheme.typography.labelLarge)
+                        Bar {
+                            listOf("Sistema", "Claro", "Escuro", "Preto").forEachIndexed { i, label ->
+                                if (themeCfg.mode == i) Button(onClick = {}) { Text(label) }
+                                else TextButton(onClick = { setTheme(themeCfg.copy(mode = i)) }) { Text(label) }
+                            }
+                        }
+                        Text("Cor de destaque", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 12.dp))
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ThemeStore.accents.forEach { (_, c) ->
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(c))
+                                        .then(if (themeCfg.accent == c) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier)
+                                        .clickable { setTheme(themeCfg.copy(accent = c)) }
+                                )
+                            }
+                        }
+                        var hex by remember { mutableStateOf("") }
+                        OutlinedTextField(
+                            value = hex,
+                            onValueChange = { v ->
+                                hex = v
+                                val h = v.removePrefix("#")
+                                if (h.length == 6) h.toLongOrNull(16)?.let { setTheme(themeCfg.copy(accent = 0xFF000000L or it)) }
+                            },
+                            label = { Text("Cor própria (#RRGGBB)") },
+                            singleLine = true,
+                        )
+                    }
+                },
+                confirmButton = { TextButton(onClick = { dlg = Dlg.None }) { Text("Fechar") } },
+            )
             Dlg.NewFolder -> TextDialog("Nova pasta", "", onOk = { name ->
                 dlg = Dlg.None
                 if (name.isEmpty() || name.contains('/')) toast("Nome inválido")
