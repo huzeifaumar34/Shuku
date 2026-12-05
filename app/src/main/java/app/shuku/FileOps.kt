@@ -1,6 +1,17 @@
 package app.shuku
 
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+
+/** Shared state of a background operation: cancel flag and byte progress. */
+class Job {
+    @Volatile var cancelled = false
+    val done = AtomicLong(0)
+    @Volatile var total = 0L
+
+    /** Progress in KB so it fits an Int even for very large sizes. */
+    fun progressKb(): Pair<Int, Int> = (done.get() / 1024).toInt() to (total / 1024).toInt()
+}
 
 object FileOps {
     /** A name that does not exist yet in [dir]: "a.txt", "a (1).txt", "a (2).txt"... */
@@ -18,7 +29,11 @@ object FileOps {
         }
     }
 
-    fun copy(src: File, dstDir: File): Boolean {
+    fun sizeOf(f: File): Long =
+        if (f.isDirectory) (f.listFiles()?.sumOf { sizeOf(it) } ?: 0L) else f.length()
+
+    fun copy(src: File, dstDir: File, job: Job): Boolean {
+        if (job.cancelled) return false
         if (src.isDirectory) {
             val s = src.canonicalPath
             val d = dstDir.canonicalPath
@@ -26,7 +41,7 @@ object FileOps {
             val target = uniqueTarget(dstDir, src.name)
             if (!target.mkdirs()) return false
             var ok = true
-            src.listFiles()?.forEach { ok = copy(it, target) && ok }
+            src.listFiles()?.forEach { ok = copy(it, target, job) && ok }
             return ok
         }
         val target = uniqueTarget(dstDir, src.name)
@@ -35,9 +50,11 @@ object FileOps {
                 target.outputStream().use { o ->
                     val buf = ByteArray(256 * 1024)
                     while (true) {
+                        if (job.cancelled) throw InterruptedException()
                         val n = i.read(buf)
                         if (n < 0) break
                         o.write(buf, 0, n)
+                        job.done.addAndGet(n.toLong())
                     }
                 }
             }
@@ -48,11 +65,15 @@ object FileOps {
         }
     }
 
-    fun move(src: File, dstDir: File): Boolean {
+    fun move(src: File, dstDir: File, job: Job): Boolean {
         if (src.parentFile?.canonicalPath == dstDir.canonicalPath) return true // already there
         val target = uniqueTarget(dstDir, src.name)
-        if (src.renameTo(target)) return true
-        return copy(src, dstDir) && deleteRecursive(src)
+        val size = if (job.total > 0) sizeOf(src) else 0L
+        if (src.renameTo(target)) {
+            job.done.addAndGet(size)
+            return true
+        }
+        return copy(src, dstDir, job) && deleteRecursive(src)
     }
 
     fun deleteRecursive(f: File): Boolean {

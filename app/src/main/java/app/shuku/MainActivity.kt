@@ -51,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -65,6 +67,7 @@ sealed interface Dlg {
     object ThemeDlg : Dlg
     data class Rename(val file: File) : Dlg
     data class Delete(val files: List<File>) : Dlg
+    data class Compress(val files: List<File>) : Dlg
     data class ZipMenu(val file: File) : Dlg
 }
 
@@ -165,6 +168,7 @@ class MainActivity : ComponentActivity() {
         var archive by remember { mutableStateOf<Pair<File, List<ZEntry>>?>(null) }
         var busy by remember { mutableStateOf<String?>(null) }
         var prog by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+        var job by remember { mutableStateOf<Job?>(null) }
         var status by remember { mutableStateOf("") }
         val fmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
 
@@ -174,15 +178,26 @@ class MainActivity : ComponentActivity() {
         val root = roots.map { it.second }.firstOrNull { dir.path.startsWith(it.path) } ?: roots[0].second
         val space = remember(dir, refresh) { Storage.space(dir) }
 
-        fun runBg(label: String, work: () -> String) {
+        fun runBg(label: String, j: Job? = null, work: () -> String) {
             busy = label
             status = ""
+            job = j
             thread {
                 val msg = try { work() } catch (t: Throwable) { "Erro: ${t.javaClass.simpleName}" }
                 busy = null
                 prog = null
+                job = null
                 status = msg
                 refresh++
+            }
+        }
+
+        // Polls the running job's byte progress for the progress bar.
+        LaunchedEffect(job) {
+            val j = job
+            while (j != null) {
+                prog = j.progressKb()
+                delay(200)
             }
         }
 
@@ -233,6 +248,7 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = { clip = selected.toList() to false; selected = emptySet() }) { Text("Copiar") }
                         TextButton(onClick = { clip = selected.toList() to true; selected = emptySet() }) { Text("Mover") }
                         if (selected.size == 1) TextButton(onClick = { dlg = Dlg.Rename(selected.first()) }) { Text("Renomear") }
+                        TextButton(onClick = { dlg = Dlg.Compress(selected.toList()) }) { Text("Comprimir") }
                         TextButton(onClick = { dlg = Dlg.Delete(selected.toList()) }) { Text("Apagar") }
                         TextButton(onClick = { selected = emptySet() }) { Text("Cancelar") }
                     }
@@ -243,14 +259,16 @@ class MainActivity : ComponentActivity() {
                         Text("${c.first.size} itens (${if (c.second) "mover" else "copiar"})", modifier = Modifier.padding(end = 8.dp))
                         Button(onClick = {
                             val target = dir
-                            runBg(if (c.second) "A mover…" else "A copiar…") {
+                            val j = Job()
+                            runBg(if (c.second) "A mover…" else "A copiar…", j) {
+                                j.total = c.first.sumOf { FileOps.sizeOf(it) }
                                 var fail = 0
                                 c.first.forEach { f ->
-                                    val ok = if (c.second) FileOps.move(f, target) else FileOps.copy(f, target)
+                                    val ok = if (c.second) FileOps.move(f, target, j) else FileOps.copy(f, target, j)
                                     if (!ok) fail++
                                 }
                                 clip = null
-                                if (fail == 0) "Concluído" else "$fail falhas"
+                                if (j.cancelled) "Cancelado" else if (fail == 0) "Concluído" else "$fail falhas"
                             }
                         }, enabled = busy == null) { Text("Colar aqui") }
                         TextButton(onClick = { clip = null }) { Text("Cancelar") }
@@ -259,9 +277,13 @@ class MainActivity : ComponentActivity() {
             }
 
             busy?.let { label ->
-                Text(label, style = MaterialTheme.typography.bodySmall)
+                val j = job
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    if (j != null) TextButton(onClick = { j.cancelled = true }) { Text("Cancelar") }
+                }
                 val p = prog
-                if (p != null && p.second > 0) LinearProgressIndicator(progress = { p.first / p.second.toFloat() }, modifier = Modifier.fillMaxWidth())
+                if (p != null && p.second > 0) LinearProgressIndicator(progress = { (p.first / p.second.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 6.dp))
@@ -374,6 +396,31 @@ class MainActivity : ComponentActivity() {
                 selected = emptySet()
                 refresh++
             }, onCancel = { dlg = Dlg.None })
+            is Dlg.Compress -> TextDialog(
+                "Comprimir em ZIP",
+                if (d.files.size == 1) d.files[0].nameWithoutExtension + ".zip" else "Arquivo.zip",
+                onOk = { name ->
+                    dlg = Dlg.None
+                    val clean = if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
+                    if (name.isEmpty() || name.contains('/')) {
+                        toast("Nome inválido")
+                    } else {
+                        val target = dir
+                        val files = d.files
+                        selected = emptySet()
+                        val j = Job()
+                        runBg("A comprimir…", j) {
+                            j.total = files.sumOf { FileOps.sizeOf(it) }
+                            val dest = FileOps.uniqueTarget(target, clean)
+                            val ok = ArchiveOps.createZip(files, dest, j)
+                            if (j.cancelled) "Cancelado"
+                            else if (ok) "Criado: ${dest.name} (${humanSize(dest.length())})"
+                            else "Falha ao comprimir"
+                        }
+                    }
+                },
+                onCancel = { dlg = Dlg.None },
+            )
             is Dlg.Delete -> AlertDialog(
                 onDismissRequest = { dlg = Dlg.None },
                 title = { Text("Apagar ${d.files.size} item(ns)?") },
