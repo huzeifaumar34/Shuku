@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,14 +34,18 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -56,14 +61,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -85,6 +96,7 @@ sealed interface Dlg {
     data class Rename(val file: File) : Dlg
     data class Delete(val files: List<File>) : Dlg
     data class Compress(val files: List<File>) : Dlg
+    data class ExtractTo(val file: File) : Dlg
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -162,20 +174,6 @@ class MainActivity : ComponentActivity() {
         else "${arc.name}: ${r.failed.size} erro(s)\n" + r.failed.take(5).joinToString("\n")
     }
 
-    private fun iconFor(item: FItem): String {
-        if (item.isDir) return "📁"
-        return when (item.file.extension.lowercase()) {
-            "zip", "7z", "rar", "tar", "gz", "xz", "bz2", "zst", "jar", "cbz" -> "🗜️"
-            "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic" -> "🖼️"
-            "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav" -> "🎵"
-            "mp4", "mkv", "avi", "mov", "webm", "3gp" -> "🎬"
-            "apk", "xapk" -> "📦"
-            "pdf" -> "📕"
-            "txt", "md", "log", "json", "xml", "csv", "html", "js", "kt", "java", "c", "cpp", "py", "sh" -> "📝"
-            else -> "📄"
-        }
-    }
-
     private fun count(n: Int) = "$n ${if (n == 1) "item" else "itens"}"
 
     /** Folders always first; then by [sort] (0 name, 1 size, 2 date, 3 type). */
@@ -188,6 +186,61 @@ class MainActivity : ComponentActivity() {
         }
         val dirFirst: Comparator<FItem> = compareByDescending<FItem> { it.isDir }
         return list.sortedWith(dirFirst.then(if (desc) by.reversed() else by))
+    }
+
+    // ---------- icons ----------
+
+    @Composable
+    private fun Ic(res: Int, tint: Color = LocalContentColor.current, size: Dp = 24.dp) {
+        Icon(painterResource(res), null, Modifier.size(size), tint)
+    }
+
+    @Composable
+    private fun BarIcon(res: Int, onClick: () -> Unit) {
+        IconButton(onClick = onClick) { Ic(res) }
+    }
+
+    /** A file icon with a short label on it (ZIP, 7Z, PDF, TXT...). */
+    @Composable
+    private fun BadgeIcon(label: String, color: Color, size: Dp) {
+        Box(Modifier.size(size), contentAlignment = Alignment.BottomCenter) {
+            Ic(R.drawable.ic_file, color, size)
+            Text(
+                label, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1,
+                fontSize = (size.value * 0.26f).sp, modifier = Modifier.padding(bottom = size * 0.14f),
+            )
+        }
+    }
+
+    @Composable
+    private fun apkInfo(f: File): ApkInfo? {
+        val info by produceState<ApkInfo?>(null, f.path, f.lastModified()) {
+            value = withContext(Dispatchers.IO) { ApkInfoCache.get(this@MainActivity, f) }
+        }
+        return info
+    }
+
+    @Composable
+    private fun FileIcon(item: FItem, size: Dp) {
+        val ext = item.file.extension.lowercase()
+        when {
+            item.isDir -> Ic(R.drawable.ic_folder, Color(0xFFFFA726), size)
+            ext == "apk" -> {
+                val bmp = apkInfo(item.file)?.icon
+                if (bmp != null) Image(bmp, null, Modifier.size(size).clip(RoundedCornerShape(size * 0.2f)))
+                else Ic(R.drawable.ic_android, Color(0xFF66BB6A), size)
+            }
+            ext in setOf("zip", "7z", "rar", "tar", "gz", "xz", "bz2", "zst", "jar", "cbz") ->
+                BadgeIcon(ext.uppercase().take(3), Color(0xFFFFA726), size)
+            ext in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic") -> Ic(R.drawable.ic_image, Color(0xFF42A5F5), size)
+            ext in setOf("mp3", "m4a", "aac", "ogg", "opus", "flac", "wav") -> Ic(R.drawable.ic_audio, Color(0xFFAB47BC), size)
+            ext in setOf("mp4", "mkv", "avi", "mov", "webm", "3gp") -> Ic(R.drawable.ic_video, Color(0xFFEF5350), size)
+            ext == "pdf" -> BadgeIcon("PDF", Color(0xFFE53935), size)
+            ext in setOf("html", "htm", "xml", "js", "css", "json") -> BadgeIcon(ext.uppercase().take(4), Color(0xFF42A5F5), size)
+            ext in setOf("kt", "java", "c", "cpp", "h", "py", "sh", "lua", "dart") -> BadgeIcon(ext.uppercase().take(4), Color(0xFF7E57C2), size)
+            ext in setOf("txt", "md", "log", "csv") -> BadgeIcon(ext.uppercase().take(3), Color(0xFF78909C), size)
+            else -> Ic(R.drawable.ic_file, Color(0xFFBDBDBD), size)
+        }
     }
 
     // ---------- small UI helpers ----------
@@ -210,41 +263,54 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SheetOption(icon: String, label: String, onClick: () -> Unit) {
+    private fun SheetOption(icon: Int, label: String, onClick: () -> Unit) {
         Row(
             Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(icon, fontSize = 22.sp, modifier = Modifier.padding(end = 16.dp))
-            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Ic(icon)
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 20.dp))
         }
     }
 
+    /** [checked] != null shows a check mark slot (for view/sort choices). */
     @Composable
-    private fun MenuItem(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-        DropdownMenuItem(text = { Text(text) }, enabled = enabled, onClick = onClick)
+    private fun MenuItem(text: String, icon: Int? = null, checked: Boolean? = null, enabled: Boolean = true, onClick: () -> Unit) {
+        DropdownMenuItem(
+            text = { Text(text) },
+            leadingIcon = when {
+                icon != null -> ({ Ic(icon) })
+                checked != null -> ({ if (checked) Ic(R.drawable.ic_check) else Spacer(Modifier.size(24.dp)) })
+                else -> null
+            },
+            enabled = enabled,
+            onClick = onClick,
+        )
     }
 
     @Composable
     private fun FileRow(item: FItem, selected: Boolean, compact: Boolean, fmt: SimpleDateFormat, onClick: () -> Unit, onLong: () -> Unit) {
+        val apk = if (item.file.extension.equals("apk", ignoreCase = true)) apkInfo(item.file) else null
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else Color.Transparent)
                 .combinedClickable(onClick = onClick, onLongClick = onLong)
-                .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp),
+                .padding(horizontal = 12.dp, vertical = if (compact) 3.dp else 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(iconFor(item), fontSize = if (compact) 22.sp else 32.sp, modifier = Modifier.padding(end = 12.dp))
+            Box(Modifier.padding(end = 12.dp)) { FileIcon(item, if (compact) 30.dp else 44.dp) }
             Column(Modifier.weight(1f)) {
-                Text(item.file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.file.name, fontSize = 16.sp, maxLines = if (compact) 1 else 3, overflow = TextOverflow.Ellipsis)
                 if (!compact) {
-                    Text(if (item.isDir) count(item.count) else humanSize(item.size), style = MaterialTheme.typography.bodySmall)
+                    val sub = if (item.isDir) count(item.count)
+                    else humanSize(item.size) + (apk?.version?.let { "  •  $it" } ?: "")
+                    Text(sub, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 }
             }
             Text(
                 if (compact && !item.isDir) humanSize(item.size) else fmt.format(Date(item.mtime)),
-                style = MaterialTheme.typography.bodySmall,
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
@@ -255,12 +321,12 @@ class MainActivity : ComponentActivity() {
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else Color.Transparent)
                 .combinedClickable(onClick = onClick, onLongClick = onLong)
                 .padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(iconFor(item), fontSize = 40.sp)
+            FileIcon(item, 56.dp)
             Text(item.file.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, textAlign = TextAlign.Center)
         }
     }
@@ -348,6 +414,20 @@ class MainActivity : ComponentActivity() {
             runBg("A testar…") { files.joinToString("\n") { f -> testArchive(f) { d, t -> prog = d to t } } }
         }
 
+        fun compress(files: List<File>, name: String) {
+            val target = dir
+            selected = emptySet()
+            val j = Job()
+            runBg("A compactar…", j) {
+                j.total = files.sumOf { FileOps.sizeOf(it) }
+                val dest = FileOps.uniqueTarget(target, name)
+                val ok = ArchiveOps.createZip(files, dest, j)
+                if (j.cancelled) "Cancelado"
+                else if (ok) "Criado: ${dest.name} (${humanSize(dest.length())})"
+                else "Falha ao compactar"
+            }
+        }
+
         fun paste() {
             val c = clip ?: return
             val target = dir
@@ -385,15 +465,6 @@ class MainActivity : ComponentActivity() {
         val bar = MaterialTheme.colorScheme.primaryContainer
         val onBar = MaterialTheme.colorScheme.onPrimaryContainer
 
-        @Composable
-        fun BarBtn(label: String, onClick: () -> Unit) {
-            TextButton(
-                onClick = onClick,
-                contentPadding = PaddingValues(horizontal = 6.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = onBar),
-            ) { Text(label, fontSize = 20.sp) }
-        }
-
         val onItemClick: (FItem) -> Unit = { it ->
             when {
                 selected.isNotEmpty() -> selected = if (it.file in selected) selected - it.file else selected + it.file
@@ -410,110 +481,117 @@ class MainActivity : ComponentActivity() {
 
                 // ---------- top bar ----------
                 Surface(color = bar, contentColor = onBar) {
-                    Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         when {
                             arc != null -> {
-                                BarBtn("←") { archive = null }
+                                BarIcon(R.drawable.ic_back) { archive = null }
                                 Column(Modifier.weight(1f)) {
-                                    Text(arc.first.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                                    Text(count(arc.second.size), style = MaterialTheme.typography.bodySmall)
+                                    Text(arc.first.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                                    Text(count(arc.second.size), fontSize = 12.sp)
                                 }
                                 Box {
-                                    BarBtn("⋮") { menuArc = true }
+                                    BarIcon(R.drawable.ic_more) { menuArc = true }
                                     DropdownMenu(expanded = menuArc, onDismissRequest = { menuArc = false }) {
-                                        if (archiveSel.isNotEmpty()) MenuItem("Extrair ${archiveSel.size} selecionados") {
+                                        if (archiveSel.isNotEmpty()) MenuItem("Extrair ${archiveSel.size} selecionados", R.drawable.ic_upload) {
                                             menuArc = false
                                             val f = arc.first
                                             val sel = archiveSel
                                             runBg("A extrair…") { extractTo(f, f.parentFile ?: dir, sel) { d, t -> prog = d to t } }
                                         }
-                                        MenuItem("Extrair aqui") { menuArc = false; extractArchives(listOf(arc.first), true) }
-                                        MenuItem("Extrair para pasta") { menuArc = false; extractArchives(listOf(arc.first), false) }
-                                        MenuItem("Testar") { menuArc = false; testArchives(listOf(arc.first)) }
-                                        MenuItem("Fechar") { menuArc = false; archive = null }
+                                        MenuItem("Extrair aqui", R.drawable.ic_upload) { menuArc = false; extractArchives(listOf(arc.first), true) }
+                                        MenuItem("Extrair para pasta", R.drawable.ic_upload) { menuArc = false; extractArchives(listOf(arc.first), false) }
+                                        MenuItem("Testar", R.drawable.ic_test) { menuArc = false; testArchives(listOf(arc.first)) }
+                                        MenuItem("Fechar", R.drawable.ic_close) { menuArc = false; archive = null }
                                     }
                                 }
                             }
                             selected.isNotEmpty() -> {
-                                BarBtn("✕") { selected = emptySet() }
-                                Text("${selected.size}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                                BarBtn("☑") { selected = shown.map { it.file }.toSet() }
+                                BarIcon(R.drawable.ic_close) { selected = emptySet() }
+                                Text("${selected.size}", fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                BarIcon(R.drawable.ic_multiselect) { selected = shown.map { it.file }.toSet() }
                                 Box {
-                                    BarBtn("⋮") { menuSel = true }
+                                    BarIcon(R.drawable.ic_more) { menuSel = true }
                                     val allArchives = selected.all { ArchiveOps.isArchive(it) }
                                     DropdownMenu(expanded = menuSel, onDismissRequest = { menuSel = false }) {
-                                        MenuItem("Compactar…") { menuSel = false; dlg = Dlg.Compress(selected.toList()) }
-                                        MenuItem("Extrair…", enabled = allArchives) {
+                                        MenuItem("Compactar…", R.drawable.ic_download) { menuSel = false; dlg = Dlg.Compress(selected.toList()) }
+                                        MenuItem("Extrair…", R.drawable.ic_upload, enabled = allArchives) {
                                             menuSel = false
                                             val files = selected.toList()
                                             selected = emptySet()
-                                            extractArchives(files, false)
+                                            if (files.size == 1) dlg = Dlg.ExtractTo(files[0]) else extractArchives(files, false)
                                         }
-                                        MenuItem("Testar", enabled = allArchives) {
+                                        MenuItem("Testar", R.drawable.ic_test, enabled = allArchives) {
                                             menuSel = false
                                             val files = selected.toList()
                                             selected = emptySet()
                                             testArchives(files)
                                         }
-                                        MenuItem("Copiar") { menuSel = false; clip = selected.toList() to false; selected = emptySet() }
-                                        MenuItem("Recortar") { menuSel = false; clip = selected.toList() to true; selected = emptySet() }
-                                        if (selected.size == 1) MenuItem("Renomear") { menuSel = false; dlg = Dlg.Rename(selected.first()) }
-                                        MenuItem("Excluir") { menuSel = false; dlg = Dlg.Delete(selected.toList()) }
+                                        MenuItem("Copiar", R.drawable.ic_copy) { menuSel = false; clip = selected.toList() to false; selected = emptySet() }
+                                        MenuItem("Recortar", R.drawable.ic_cut) { menuSel = false; clip = selected.toList() to true; selected = emptySet() }
+                                        if (selected.size == 1) MenuItem("Renomear", R.drawable.ic_edit) { menuSel = false; dlg = Dlg.Rename(selected.first()) }
+                                        MenuItem("Excluir", R.drawable.ic_delete) { menuSel = false; dlg = Dlg.Delete(selected.toList()) }
                                     }
                                 }
                             }
                             query != null -> {
                                 val focus = remember { FocusRequester() }
                                 LaunchedEffect(Unit) { focus.requestFocus() }
-                                BarBtn("←") { query = null }
-                                OutlinedTextField(
+                                BarIcon(R.drawable.ic_back) { query = null }
+                                BasicTextField(
                                     value = query.orEmpty(),
                                     onValueChange = { query = it },
                                     singleLine = true,
-                                    placeholder = { Text("Pesquisar nesta pasta") },
+                                    textStyle = TextStyle(color = onBar, fontSize = 18.sp),
+                                    cursorBrush = SolidColor(onBar),
                                     modifier = Modifier.weight(1f).focusRequester(focus),
+                                    decorationBox = { inner ->
+                                        Box {
+                                            if (query.isNullOrEmpty()) Text("Pesquisar nesta pasta", color = onBar.copy(alpha = 0.6f), fontSize = 18.sp)
+                                            inner()
+                                        }
+                                    },
                                 )
-                                BarBtn("✕") { query = "" }
+                                BarIcon(R.drawable.ic_close) { query = "" }
                             }
                             else -> {
-                                BarBtn("←") { if (dir != root) goUp() else finish() }
+                                BarIcon(R.drawable.ic_back) { if (dir != root) goUp() else finish() }
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         if (dir == root) rootLabel else dir.name,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 18.sp, fontWeight = FontWeight.Medium,
                                     )
-                                    Text(dir.path, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                    Text(dir.path, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                                 }
-                                BarBtn("🔍") { query = "" }
+                                BarIcon(R.drawable.ic_search) { query = "" }
                                 Box {
-                                    BarBtn("☰") { menuView = true }
+                                    BarIcon(when (viewMode) { 1 -> R.drawable.ic_view_compact; 2 -> R.drawable.ic_view_grid; else -> R.drawable.ic_view_list }) { menuView = true }
                                     DropdownMenu(expanded = menuView, onDismissRequest = { menuView = false }) {
                                         MenuItem("Visualizar", enabled = false) {}
                                         listOf("Detalhado", "Compacto", "Grade").forEachIndexed { i, label ->
-                                            MenuItem((if (viewMode == i) "✓ " else "    ") + label) { viewMode = i; savePrefs(); menuView = false }
+                                            MenuItem(label, checked = viewMode == i) { viewMode = i; savePrefs(); menuView = false }
                                         }
-                                        MenuItem((if (showHidden) "✓ " else "    ") + "Mostrar ocultos") { showHidden = !showHidden; savePrefs(); menuView = false }
+                                        MenuItem("Mostrar ocultos", checked = showHidden) { showHidden = !showHidden; savePrefs(); menuView = false }
                                         HorizontalDivider()
                                         MenuItem("Ordenar", enabled = false) {}
                                         listOf("Nome", "Tamanho", "Data", "Tipo").forEachIndexed { i, label ->
-                                            MenuItem((if (sortBy == i) "✓ " else "    ") + label) { sortBy = i; savePrefs(); menuView = false }
+                                            MenuItem(label, checked = sortBy == i) { sortBy = i; savePrefs(); menuView = false }
                                         }
-                                        MenuItem((if (desc) "✓ " else "    ") + "Decrescente") { desc = !desc; savePrefs(); menuView = false }
+                                        MenuItem("Decrescente", checked = desc) { desc = !desc; savePrefs(); menuView = false }
                                     }
                                 }
                                 Box {
-                                    BarBtn("⋮") { menuMain = true }
+                                    BarIcon(R.drawable.ic_more) { menuMain = true }
                                     DropdownMenu(expanded = menuMain, onDismissRequest = { menuMain = false }) {
-                                        MenuItem("Multiseleção") { menuMain = false; shown.firstOrNull()?.let { selected = setOf(it.file) } }
-                                        MenuItem("Nova pasta") { menuMain = false; dlg = Dlg.NewFolder }
-                                        MenuItem("Atualizar") { menuMain = false; refresh++ }
+                                        MenuItem("Multiseleção", R.drawable.ic_multiselect) { menuMain = false; shown.firstOrNull()?.let { selected = setOf(it.file) } }
+                                        MenuItem("Nova pasta", R.drawable.ic_new) { menuMain = false; dlg = Dlg.NewFolder }
+                                        MenuItem("Atualizar", R.drawable.ic_refresh) { menuMain = false; refresh++ }
                                         HorizontalDivider()
-                                        roots.forEach { r -> MenuItem(r.first) { menuMain = false; dir = r.second; selected = emptySet(); query = null } }
+                                        roots.forEach { r -> MenuItem(r.first, R.drawable.ic_storage) { menuMain = false; dir = r.second; selected = emptySet(); query = null } }
                                         MenuItem("Livre ${humanSize(space.first)} de ${humanSize(space.second)}", enabled = false) {}
                                         HorizontalDivider()
-                                        MenuItem("Tema") { menuMain = false; dlg = Dlg.ThemeDlg }
-                                        MenuItem("Sobre") { menuMain = false; dlg = Dlg.About }
-                                        MenuItem("Sair") { menuMain = false; finish() }
+                                        MenuItem("Tema", R.drawable.ic_palette) { menuMain = false; dlg = Dlg.ThemeDlg }
+                                        MenuItem("Sobre", R.drawable.ic_info) { menuMain = false; dlg = Dlg.About }
+                                        MenuItem("Sair", R.drawable.ic_exit) { menuMain = false; finish() }
                                     }
                                 }
                             }
@@ -524,18 +602,18 @@ class MainActivity : ComponentActivity() {
                 // ---------- clipboard / progress / status ----------
                 val c = clip
                 if (c != null) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "${count(c.first.size)} para ${if (c.second) "mover" else "copiar"} · toca em ⬇ para colar",
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+                            "${count(c.first.size)} para ${if (c.second) "mover" else "copiar"} — toca no botão para colar",
+                            fontSize = 12.sp, modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = { clip = null }) { Text("Cancelar") }
                     }
                 }
                 busy?.let { label ->
                     val j = job
-                    Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, fontSize = 12.sp, modifier = Modifier.weight(1f))
                         if (j != null) TextButton(onClick = { j.cancelled = true }) { Text("Cancelar") }
                     }
                     val p = prog
@@ -546,10 +624,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (status.isNotEmpty()) {
-                    Text(
-                        status + "  ✕", style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth().clickable { status = "" }.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                    Row(
+                        Modifier.fillMaxWidth().clickable { status = "" }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(status, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Ic(R.drawable.ic_close, size = 18.dp)
+                    }
                 }
 
                 // ---------- content ----------
@@ -558,30 +639,39 @@ class MainActivity : ComponentActivity() {
                         LazyColumn(Modifier.fillMaxSize()) {
                             items(arc.second) { e ->
                                 val on = e.name in archiveSel
-                                Column(
+                                Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                        .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else Color.Transparent)
                                         .clickable { archiveSel = if (on) archiveSel - e.name else archiveSel + e.name }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text((if (e.isDir) "📁 " else "📄 ") + e.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        if (e.isDir) "pasta" else (if (e.method == 100) humanSize(e.usize)
-                                        else "${humanSize(e.usize)} (comprimido: ${humanSize(e.csize)})") + (if (e.encrypted) " · protegido" else ""),
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
+                                    Box(Modifier.padding(end = 12.dp)) {
+                                        if (e.isDir) Ic(R.drawable.ic_folder, Color(0xFFFFA726), 36.dp) else Ic(R.drawable.ic_file, Color(0xFFBDBDBD), 36.dp)
+                                    }
+                                    Column {
+                                        Text(e.name, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            if (e.isDir) "pasta" else (if (e.method == 100) humanSize(e.usize)
+                                            else "${humanSize(e.usize)}  (comprimido: ${humanSize(e.csize)})") + (if (e.encrypted) "  ·  protegido" else ""),
+                                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                        )
+                                    }
                                 }
                             }
                         }
                     } else if (viewMode == 2) {
-                        LazyVerticalGrid(columns = GridCells.Adaptive(96.dp), modifier = Modifier.fillMaxSize()) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(96.dp), modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 88.dp),
+                        ) {
                             gridItems(shown, key = { it.file.path }) { item ->
                                 FileCell(item, item.file in selected, { onItemClick(item) }, { onItemLong(item) })
                             }
                         }
                     } else {
-                        LazyColumn(Modifier.fillMaxSize()) {
+                        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
                             items(shown, key = { it.file.path }) { item ->
                                 FileRow(item, item.file in selected, viewMode == 1, fmt, { onItemClick(item) }, { onItemLong(item) })
                             }
@@ -590,32 +680,44 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // ---------- floating button: + (new) or ⬇ (paste) ----------
+            // ---------- floating button: + (new) or paste ----------
             if (archive == null) {
                 Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
-                    FloatingActionButton(onClick = { if (clip != null) paste() else menuPlus = true }) {
-                        Text(if (clip != null) "⬇" else "+", fontSize = 24.sp)
+                    FloatingActionButton(
+                        onClick = { if (clip != null) paste() else menuPlus = true },
+                        shape = CircleShape,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Ic(if (clip != null) R.drawable.ic_download else R.drawable.ic_add)
                     }
                     DropdownMenu(expanded = menuPlus, onDismissRequest = { menuPlus = false }) {
-                        MenuItem("Nova pasta") { menuPlus = false; dlg = Dlg.NewFolder }
-                        MenuItem("Novo ficheiro") { menuPlus = false; dlg = Dlg.NewFile }
+                        MenuItem("Nova pasta", R.drawable.ic_folder) { menuPlus = false; dlg = Dlg.NewFolder }
+                        MenuItem("Novo ficheiro", R.drawable.ic_file) { menuPlus = false; dlg = Dlg.NewFile }
                     }
                 }
             }
         }
 
-        // ---------- bottom sheet for archives ----------
+        // ---------- bottom sheet for archives (and APKs) ----------
         sheetFile?.let { f ->
             ModalBottomSheet(onDismissRequest = { sheetFile = null }) {
-                Text(f.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                HorizontalDivider()
-                SheetOption("👁", "Exibir") { sheetFile = null; openArchiveView(f) }
-                SheetOption("📤", "Extrair aqui") { sheetFile = null; extractArchives(listOf(f), true) }
-                SheetOption("📂", "Extrair para ./${f.nameWithoutExtension}/") { sheetFile = null; extractArchives(listOf(f), false) }
-                SheetOption("✅", "Testar") { sheetFile = null; testArchives(listOf(f)) }
-                SheetOption("↗", "Abrir com…") { sheetFile = null; openFile(f) }
-                Spacer(Modifier.height(24.dp))
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        f.name, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                    HorizontalDivider()
+                    if (f.extension.equals("apk", ignoreCase = true)) SheetOption(R.drawable.ic_open, "Instalar") { sheetFile = null; openFile(f) }
+                    SheetOption(R.drawable.ic_eye, "Exibir") { sheetFile = null; openArchiveView(f) }
+                    SheetOption(R.drawable.ic_upload, "Extrair aqui") { sheetFile = null; extractArchives(listOf(f), true) }
+                    SheetOption(R.drawable.ic_upload, "Extrair para ./${f.nameWithoutExtension}/") { sheetFile = null; extractArchives(listOf(f), false) }
+                    SheetOption(R.drawable.ic_upload, "Extrair…") { sheetFile = null; dlg = Dlg.ExtractTo(f) }
+                    SheetOption(R.drawable.ic_test, "Testar") { sheetFile = null; testArchives(listOf(f)) }
+                    SheetOption(R.drawable.ic_download, "Compactar para *.zip") { sheetFile = null; compress(listOf(f), f.nameWithoutExtension + ".zip") }
+                    SheetOption(R.drawable.ic_download, "Compactar…") { sheetFile = null; dlg = Dlg.Compress(listOf(f)) }
+                    Spacer(Modifier.height(24.dp))
+                }
             }
         }
 
@@ -697,22 +799,20 @@ class MainActivity : ComponentActivity() {
                 if (d.files.size == 1) d.files[0].nameWithoutExtension + ".zip" else "Arquivo.zip",
                 onOk = { name ->
                     dlg = Dlg.None
-                    val clean = if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
-                    if (name.isEmpty() || name.contains('/')) {
-                        toast("Nome inválido")
-                    } else {
-                        val target = dir
-                        val files = d.files
-                        selected = emptySet()
-                        val j = Job()
-                        runBg("A compactar…", j) {
-                            j.total = files.sumOf { FileOps.sizeOf(it) }
-                            val dest = FileOps.uniqueTarget(target, clean)
-                            val ok = ArchiveOps.createZip(files, dest, j)
-                            if (j.cancelled) "Cancelado"
-                            else if (ok) "Criado: ${dest.name} (${humanSize(dest.length())})"
-                            else "Falha ao compactar"
-                        }
+                    if (name.isEmpty() || name.contains('/')) toast("Nome inválido")
+                    else compress(d.files, if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip")
+                },
+                onCancel = { dlg = Dlg.None },
+            )
+            is Dlg.ExtractTo -> TextDialog(
+                "Extrair para",
+                File(d.file.parentFile, d.file.nameWithoutExtension).path,
+                onOk = { path ->
+                    dlg = Dlg.None
+                    if (!path.startsWith("/")) toast("Indica um caminho completo")
+                    else {
+                        val f = d.file
+                        runBg("A extrair…") { extractTo(f, File(path)) { a, b -> prog = a to b } }
                     }
                 },
                 onCancel = { dlg = Dlg.None },
@@ -735,5 +835,4 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
-
 }

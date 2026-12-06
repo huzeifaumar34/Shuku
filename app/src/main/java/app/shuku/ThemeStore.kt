@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 
 /** mode: 0 = sistema, 1 = claro, 2 = escuro, 3 = preto (AMOLED). accent: ARGB. */
-data class ThemeConfig(val mode: Int = 0, val accent: Long = 0xFF6650A4)
+data class ThemeConfig(val mode: Int = 0, val accent: Long = 0xFF1E88E5)
 
 object ThemeStore {
     val accents: List<Pair<String, Long>> = listOf(
@@ -27,7 +27,7 @@ object ThemeStore {
 
     fun load(ctx: Context): ThemeConfig {
         val p = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-        return ThemeConfig(p.getInt("mode", 0), p.getLong("accent", 0xFF6650A4))
+        return ThemeConfig(p.getInt("mode", 0), p.getLong("accent", 0xFF1E88E5))
     }
 
     fun save(ctx: Context, c: ThemeConfig) {

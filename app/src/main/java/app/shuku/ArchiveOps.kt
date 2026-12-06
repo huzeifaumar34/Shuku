@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
 data class ExtractResult(val extracted: Int, val failed: List<String>)
 
 object ArchiveOps {
-    val archiveExts = setOf("zip", "jar", "cbz", "7z")
+    val archiveExts = setOf("zip", "jar", "cbz", "7z", "apk")
 
     fun isArchive(f: File) = f.extension.lowercase() in archiveExts
 
